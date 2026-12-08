@@ -252,6 +252,26 @@ namespace BrainCloud
                     }
                     break;
                 }
+                case RTTCallbackType::ConnectionLost:
+                {
+                    // Skip if disableRTT() already tore the connection down.
+                    if (_rttConnectionStatus != BrainCloudRTT::RTTConnectionStatus::Connected)
+                    {
+                        break;
+                    }
+
+                    // Join the receive/heartbeat threads and free the dead
+                    // socket so enableRTT() can connect again.
+                    resetCommunication();
+
+                    // A server DISCONNECT already went out as rttDisconnect;
+                    // don't also report it as a connect failure.
+                    if (!_disconnectedWithReason && _connectCallback)
+                    {
+                        _connectCallback->rttConnectFailure(callback._message);
+                    }
+                    break;
+                }
                 case RTTCallbackType::Event:
                 {
                     std::string serviceName = callback._json["service"].asString();
@@ -327,6 +347,17 @@ namespace BrainCloud
 #endif
         if (serviceOperation == ServiceOperation::RequestClientConnection)
         {
+            // enableRTT() only guards on Connected/Connecting, so two calls
+            // made while a request is in flight (e.g. a retry after a dropped
+            // connection plus a scene calling enableRTT, both queued while
+            // offline) get two responses. Connecting again would replace the
+            // live _socket and leak its threads, so drop the extra one.
+            if (_rttConnectionStatus == BrainCloudRTT::RTTConnectionStatus::Connected ||
+                _rttConnectionStatus == BrainCloudRTT::RTTConnectionStatus::Connecting)
+            {
+                return;
+            }
+
             const Json::Value& data = jsonData["data"];
             _endpoint = getEndpointToUse(data["endpoints"]);
             if (_endpoint.isNull())
@@ -577,6 +608,18 @@ namespace BrainCloud
                 std::string message = _socket->recv();
                 if (message.empty())
                 {
+                    // recv() returns empty once the socket is closed. If we
+                    // are still Connected, nobody called disableRTT()
+                    // (resetCommunication() sets Disconnecting before closing),
+                    // so the connection dropped underneath us. Let the main
+                    // thread clean up and report it; otherwise status stays
+                    // Connected forever and enableRTT() is a no-op.
+                    if (isRTTEnabled())
+                    {
+                        _eventQueueMutex.lock();
+                        _callbackEventQueue.push_back(RTTCallback(RTTCallbackType::ConnectionLost, std::string("RTT connection lost")));
+                        _eventQueueMutex.unlock();
+                    }
                     break;
                 }
                 onRecv(message);

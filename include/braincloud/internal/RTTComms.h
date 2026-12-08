@@ -59,7 +59,8 @@ namespace BrainCloud
             ConnectSuccess,
             ConnectFailure,
             Disconnect,
-            Event
+            Event,
+            ConnectionLost // socket closed without the client asking (network drop)
         };
 
         class RTTCallback

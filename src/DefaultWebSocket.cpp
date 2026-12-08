@@ -703,22 +703,42 @@ namespace BrainCloud
     {
         std::cout << "WebSocket closed" << std::endl;
 
-        std::unique_lock<std::mutex> lock(_mutex);
-        _isValid = false;
-        _isConnecting = false;
-        _connectionCondition.notify_all();
-        _pLws = NULL; // This is now invalid
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            _isValid = false;
+            _isConnecting = false;
+            _connectionCondition.notify_all();
+            _pLws = NULL; // This is now invalid
+        }
+
+        // Wake a recv() blocked on an empty queue so its caller sees the
+        // socket is gone. Notify under _recvMutex so the wake-up can't land
+        // between recv()'s predicate check and its wait.
+        {
+            std::unique_lock<std::mutex> lock(_recvMutex);
+            _recvCondition.notify_all();
+        }
     }
 
     void DefaultWebSocket::onError(const char* msg)
     {
         std::cout << "WebSocket error: " << msg << std::endl;
 
-        std::unique_lock<std::mutex> lock(_mutex);
-        _isValid = false;
-        _isConnecting = false;
-        _connectionCondition.notify_all();
-        _pLws = NULL; // This is now invalid
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            _isValid = false;
+            _isConnecting = false;
+            _connectionCondition.notify_all();
+            _pLws = NULL; // This is now invalid
+        }
+
+        // Wake a recv() blocked on an empty queue so its caller sees the
+        // socket is gone. Notify under _recvMutex so the wake-up can't land
+        // between recv()'s predicate check and its wait.
+        {
+            std::unique_lock<std::mutex> lock(_recvMutex);
+            _recvCondition.notify_all();
+        }
     }
 
     void DefaultWebSocket::onConnect()
