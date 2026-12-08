@@ -182,12 +182,24 @@ namespace BrainCloud
             // Start update thread
             _updateThread = std::thread([this]()
                 {
+                    // lws_service() blocks in poll() until socket activity, a
+                    // scheduled lws timer, or lws_cancel_service() (see send()
+                    // and close()). Only ask for a writeable callback when there
+                    // is something queued: requesting it unconditionally keeps
+                    // POLLOUT armed on an always-writeable socket, so poll()
+                    // returns immediately and this thread spins a full core.
                     _mutex.lock();
                     while (_isConnecting || _isValid)
                     {
                         _mutex.unlock();
                         lws_service(_pLwsContext, 0);
-                        lws_callback_on_writable_all_protocol(_pLwsContext, &protocols[0]);
+                        _mutex.lock();
+                        bool wantWrite = _isValid && _pLws && !_sendQueue.empty();
+                        _mutex.unlock();
+                        if (wantWrite)
+                        {
+                            lws_callback_on_writable(_pLws);
+                        }
                         _mutex.lock();
                     }
                     _mutex.unlock();
@@ -589,6 +601,15 @@ namespace BrainCloud
     {
         std::unique_lock<std::mutex> lock(_mutex);
         _sendQueue.push(message);
+
+        // Wake the update thread so it requests a writeable callback.
+        // lws_cancel_service() is the only lws call that is safe from
+        // another thread. close() clears these flags under _mutex before it
+        // destroys the context, so the context is still alive here.
+        if ((_isValid || _isConnecting) && _pLwsContext)
+        {
+            lws_cancel_service(_pLwsContext);
+        }
     }
 
     void DefaultWebSocket::processSendQueue()
@@ -648,6 +669,12 @@ namespace BrainCloud
             std::unique_lock<std::mutex> lock(_recvMutex);
             while (!_recvQueue.empty()) _recvQueue.pop();
             _recvCondition.notify_all();
+        }
+
+        // Unblock lws_service() so the update thread can exit
+        if (_pLwsContext)
+        {
+            lws_cancel_service(_pLwsContext);
         }
 
         // Join update thread

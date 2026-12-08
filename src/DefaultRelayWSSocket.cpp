@@ -104,12 +104,21 @@ namespace BrainCloud
             // Start background service thread
             _updateThread = std::thread([this]()
             {
+                // Only request a writeable callback when packets are queued;
+                // see DefaultWebSocket.cpp. send() wakes lws_service() with
+                // lws_cancel_service().
                 _mutex.lock();
                 while (_isConnecting || _isValid)
                 {
                     _mutex.unlock();
                     lws_service(_pLwsContext, 0);
-                    lws_callback_on_writable_all_protocol(_pLwsContext, &relayWsProtocols[0]);
+                    _mutex.lock();
+                    bool wantWrite = _isValid && _pLws && !_sendQueue.empty();
+                    _mutex.unlock();
+                    if (wantWrite)
+                    {
+                        lws_callback_on_writable(_pLws);
+                    }
                     _mutex.lock();
                 }
                 _mutex.unlock();
@@ -185,6 +194,12 @@ namespace BrainCloud
         std::unique_lock<std::mutex> lock(_mutex);
         if (!_isValid && !_isConnecting) return;
         _sendQueue.push(std::vector<uint8_t>(pData, pData + size));
+
+        // Wake the service thread so it requests a writeable callback
+        if (_pLwsContext)
+        {
+            lws_cancel_service(_pLwsContext);
+        }
     }
 
     void DefaultRelayWSSocket::processSendQueue()
