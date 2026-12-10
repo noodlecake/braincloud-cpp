@@ -643,7 +643,12 @@ namespace BrainCloud
             return !_isValid || !_recvQueue.empty();
         });
 
-        if (_isValid && !_recvQueue.empty())
+        // Deliver what is already queued even if the socket has closed since:
+        // the server sends DISCONNECT and then closes, and lws usually runs
+        // onRecv() and onClose() in the same pass, before this thread wakes.
+        // close() empties the queue, so a client-initiated close still
+        // returns "".
+        if (!_recvQueue.empty())
         {
             std::string message = _recvQueue.front();
             _recvQueue.pop();
