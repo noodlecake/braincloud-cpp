@@ -627,7 +627,7 @@ namespace BrainCloud
 
             std::unique_lock<std::mutex> lock(_socketMutex);
             _receivingRunning = false;
-            _threadsCondition.notify_one();
+            _threadsCondition.notify_all();
         });
         receiveThread.detach();
     }
@@ -655,13 +655,28 @@ namespace BrainCloud
                 }
                 else
                 {
+                    // send() takes _socketMutex. closeSocket() holds
+                    // _socketMutex and then takes _heartBeatMutex, so never
+                    // hold _heartBeatMutex while waiting for _socketMutex.
+                    // A wake-up from closeSocket() missed while unlocked is
+                    // fine: it sets Disconnecting first, which the loop
+                    // condition sees.
+                    lock.unlock();
                     send(jsonHeartbeat);
+                    lock.lock();
                     _lastHeartbeatTime = TimeUtil::getCurrentTimeMillis();
                 }
             }
 
+            lock.unlock();
+
+            // closeSocket() checks _heartbeatRunning and waits on
+            // _threadsCondition under _socketMutex. Clear the flag and notify
+            // under the same mutex, or the notify can land between its check
+            // and its wait and it never wakes.
+            std::unique_lock<std::mutex> socketLock(_socketMutex);
             _heartbeatRunning = false;
-            _threadsCondition.notify_one();
+            _threadsCondition.notify_all();
         });
         heartbeatThread.detach();
     }
